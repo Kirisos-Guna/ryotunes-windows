@@ -728,7 +728,10 @@ func (c *Cache) loadCollage(ctx context.Context, urls [4]string, size int, needS
 		}
 		img, err := c.loadSized(ctx, source, max(widths[i], heights[i]))
 		if err != nil {
-			return nil, artworkSample{}, err
+			img, err = c.loadSource(ctx, source)
+			if err != nil {
+				return nil, artworkSample{}, err
+			}
 		}
 		cell := cover(img, widths[i], heights[i])
 		destination := image.Rectangle{Min: offsets[i], Max: offsets[i].Add(image.Pt(widths[i], heights[i]))}

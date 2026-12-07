@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+- The greeting panel rains: the reactbits Lightfall shader is ported line by line (tunnel raymarch, scramble-seeded lanes, stroke and orb glints, the four-level bloom pyramid, tone map, top glow and grain) and lives in the header field, behind the greeting, the ruler and the now playing card. The tunnel is solved once per size and cached; a background ticker renders ten-then-eight frames a second off the UI thread, so scrolling and clicking never pay for the math, and the weather stops when the window stops drawing. Reduced motion paints one settled frame.
+
+- The flat field behind Home's now playing card rains light now: streaks with glowing heads and fading tails fall down a slow bend, seeded per lane so the same width always falls the same way, with a soft crown of light at the top. It is the reactbits Lightfall motion ported to Gio, every sprite prerendered once and blitted, so the loop costs two quads a lane. Reduced motion draws one still frame and wakes nothing.
+
+- Home's now playing card drops its row of transport, like, queue, lyrics and now-playing buttons: the player bar below already carries them all, and two copies of a control in one window is noise. The card keeps its cover, the state badge, the song's words and its own seek line.
+
+- The reel got its graphics: every page now stands on a colour field flowed from its own cover's palette, the blurred art behind, the accent crossing pages on the chisel tween like the library hero. Top songs are pasted up big with a static lean and the cover's contact shadow, the way Wrapped tapes its art.
+- The Play my week plaque keeps clear of the header card above it: the week's section opens with a full gutter, so the rule and the plaque breathe.
+
+- Stepping back to a song page in the reel plays its song again: the sound follows the reader, not just the first pass.
+
+- Play my week is now a reel, the way Wrapped tells a year: a page per beat of the story, kinetic type rising on the emphasized curve, and each page's own song playing while it stands. Eight seconds to the turn, tap anywhere to hurry it, arrows to step, Escape to end; a pour line fills the page's seconds. The last page ends where the story should: Play these queues the whole week, Done closes it. The plaque in the week's head is small now and stands clear of the rule.
+
+- Recap rebuilt in the house's own language: the week's minutes count up, the days and hours draw as engraved charts like Home's readings, the delta against last week reads in one sentence, and a gold Play my week button queues the week's songs and plays them, turning to Pause while they run. Artist rows and first-heard rows wash under the pointer and open what they name; the dead space and crowded labels are gone.
+
+- Songs heard for no seconds at all, with no length to fall back on, stay out of the recap's rankings: they count as plays, not as songs that stayed. The zero-second rows are gone.
+
+- The recap counts a week's older plays by their known duration, the same reading Home's charts give them: the two surfaces no longer disagree about minutes before the second counter existed.
+
+- Recap: a new page tells your week in music from the ledger this machine keeps. Day bars with the busiest lit, the songs that stayed (tap one to play it), the artists you gave time to, what you heard for the first time, and the hours you listened. It is counted on the machine from what the player actually heard; nothing is uploaded. Home's "Your listening" card opens it with a Whole week button.
+- Spotify, SoundCloud and local-file plays now count into listening history, so the week reads true instead of 0 plays while you listened.
+- The search field in the top bar stands centred in the free span and caps slim: a target, not a headline.
+
+## v2.6.3 - 2026-12-04
+
+- Dialog buttons stand together: Cancel first, the action last, one row at the dialog's foot. The playlist dialogs no longer leave their Create button floating alone in the middle, and the box shrinks to its content instead of a field of dead space.
+
+## v2.6.2 - 2026-12-04
+
+- Dialogs place their buttons bottom-right the Material 3 way, cancel first, and confirmations are tighter: the question, its answer buttons, and no field of dead space between.
+- Album art on the now playing view, heroes and large tiles loads at full resolution from YouTube and Spotify: big covers arrive sharp instead of a blurry small one that looks like it is still loading.
+
+## v2.6.1 - 2026-12-03
+
+- Ryotunes moves on Material 3's motion rules now that Lithic's own: hover and press feedback ride springs, things leaving the screen accelerate out while things arriving decelerate in, and the heart pops with a small expressive overshoot. Nothing about the look changed; the feel did.
+
+## v2.6.0 - 2026-12-03
+
+- The now playing cover rests on a soft shadow and lifts gently toward the pointer when you hover it, settling back when the pointer leaves. Touch keeps the plain press behaviour, reduced motion draws the plain cover, and nothing pulses on its own.
+- Tracks played from a YouTube Music album show its cover, artist and album name.
+- A YouTube bot block or a dropped connection no longer skips through or empties the queue. Playback stops on the track it was starting and says why; Play tries that track again. A short network drop is retried on its own first.
+- Local multi-disc albums play disc by disc. The next library scan picks up the disc numbers.
+- Start radio works on Spotify songs and is no longer offered where no radio exists (SoundCloud, TIDAL, and Spotify albums, playlists and artists).
+- Ctrl+Backspace and Ctrl+Delete delete the word before or after the cursor in search and every other text field, and with Shift they delete to the start or end of the line.
+
 ## v2.0.0 - 2026-11-16
 
 - Ryotunes now uses the Lithic look in one native main window.

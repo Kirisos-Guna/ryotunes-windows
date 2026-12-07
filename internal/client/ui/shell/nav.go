@@ -336,6 +336,10 @@ func parseRoute(value string) env.Route {
 			route.Params = data
 		}
 	case env.RouteRadio, env.RouteDownloads, env.RouteDiagnostics, env.RouteEqualizer:
+	case env.RouteRecap:
+		if found {
+			route.Params = data
+		}
 	default:
 		return env.Route{Kind: env.RouteHome}
 	}

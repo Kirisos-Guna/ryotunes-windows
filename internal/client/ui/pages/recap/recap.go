@@ -1,0 +1,583 @@
+// Package recap tells the week of listening the daemon counted locally.
+package recap
+
+import (
+	"image"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
+
+	"github.com/ryoku-dev/ryoku/docs/lithic/library/go/kit"
+	"github.com/ryoku-dev/ryoku/docs/lithic/library/go/tokens"
+	"github.com/ryoku-dev/ryotunes/internal/client/ui/act"
+	"github.com/ryoku-dev/ryotunes/internal/client/ui/env"
+	"github.com/ryoku-dev/ryotunes/internal/client/ui/look"
+	"github.com/ryoku-dev/ryotunes/internal/client/ui/pages/pagesheet"
+	"github.com/ryoku-dev/ryotunes/internal/client/ui/sheet"
+	"github.com/ryoku-dev/ryotunes/internal/client/ui/widgets"
+	"github.com/ryoku-dev/ryotunes/internal/model"
+	"github.com/ryoku-dev/ryotunes/internal/protocol"
+)
+
+// weekSource names the queue this page plays, so the plaque knows it.
+const weekSource = "Your week"
+
+// Page is the week's story: what the machine heard, counted on the machine.
+type Page struct {
+	scroll   look.Scroller
+	header   widgets.Header
+	strip    pagesheet.Strip
+	reveal   sheet.Reveal
+	retry    kit.Plaque
+	play     kit.Plaque
+	up       look.CountUp
+	recap    model.WeekRecap
+	loaded   bool
+	loading  bool
+	err      string
+	request  uint64
+	revision uint64
+	reel     reel
+	rows     map[string]*recapRow
+}
+
+// recapRow retains one row's hover and press.
+type recapRow struct {
+	click kit.Click
+	wash  look.RowWash
+}
+
+func New(route env.Route) env.Page {
+	p := &Page{rows: make(map[string]*recapRow)}
+	p.reel.pending = -1
+	if route.Params != "" {
+		rest := route.Params
+		index := 0
+		if head, tail, found := strings.Cut(rest, ":"); found {
+			rest = head
+			index, _ = strconv.Atoi(tail)
+		}
+		if rest == "reel" {
+			p.reel.openAt(time.Now(), index)
+		}
+	}
+	return p
+}
+
+// trackByArtist finds the week's loudest song by one artist, for the
+// voice-of-the-week page's sound.
+func (p *Page) trackByArtist(name string) *model.Track {
+	for _, song := range p.recap.Songs {
+		if song.Track.Artists == name {
+			track := song.Track
+			return &track
+		}
+	}
+	return nil
+}
+
+func (p *Page) Title() string { return "Recap" }
+
+// Refresh re-reads the ledger (Ctrl R).
+func (p *Page) Refresh(e *env.Env) { p.load(e, true) }
+
+func (p *Page) load(e *env.Env, force bool) {
+	if p.loading || (p.loaded && !force) {
+		return
+	}
+	p.loading = true
+	p.err = ""
+	p.request++
+	request := p.request
+	act.Call[model.WeekRecap](e, protocol.MethodWeekRecap, protocol.Null{}, func(recap model.WeekRecap, err error) {
+		if err != nil {
+			p.err = err.Error()
+		} else {
+			p.recap = recap
+		}
+		if request == p.request {
+			p.loading = false
+			p.loaded = true
+			p.revision++
+		}
+	})
+}
+
+func (p *Page) Layout(gtx layout.Context, e *env.Env) layout.Dimensions {
+	p.load(e, false)
+	if p.retry.Clicked(gtx) {
+		p.load(e, true)
+	}
+	if p.reel.open && p.loaded {
+		p.reel.build(p, e, p.revision)
+		dims := p.reel.Layout(gtx, e, p)
+		if !p.reel.open {
+			return p.Layout(gtx, e)
+		}
+		return dims
+	}
+	inset := unit.Dp(21)
+	children := []layout.Widget{
+		func(gtx layout.Context) layout.Dimensions {
+			p.header.Place = sheet.Recap
+			p.header.Part = ""
+			p.header.Sentence = true
+			p.strip.Set(0, "Minutes", int(p.recap.TotalMs/60_000), p.loaded)
+			p.strip.Set(1, "Plays", p.recap.Plays, p.loaded)
+			p.strip.Set(2, "Songs", p.recap.SongCount, p.loaded)
+			p.strip.Set(3, "Artists", p.recap.ArtistCount, p.loaded)
+			p.header.Specs = p.strip.Specs(p.loaded)
+			return p.header.Layout(gtx, e, "Recap", "Your week in music, counted on this machine.", nil)
+		},
+	}
+	stateIndex := -1
+	switch {
+	case p.loading && !p.loaded:
+		children = append(children, widgets.Skeleton(e, widgets.LoadingTable))
+	case p.err != "" && !p.loaded:
+		stateIndex = len(children)
+		children = append(children, widgets.Failed(e, p.err, &p.retry))
+	case !p.recap.Have:
+		stateIndex = len(children)
+		children = append(children, widgets.EmptyState(e, look.Icon.Sparkle, "Not enough of a week yet",
+			"Five minutes of listening makes a story. The ledger counts what you actually heard, here on this machine; nothing is uploaded."))
+	default:
+		children = append(children,
+			p.weekShape(e),
+			p.songs(e),
+			p.artists(e),
+			p.firstHeard(e),
+			p.hours(e),
+			p.footnote(e),
+		)
+	}
+	return widgets.InsidePaneStroke(gtx, e.Th, func(gtx layout.Context) layout.Dimensions {
+		return p.scroll.Layout(gtx, e.Th, len(children), func(gtx layout.Context, index int) layout.Dimensions {
+			return p.reveal.Group(gtx, e.Th, index, func(gtx layout.Context) layout.Dimensions {
+				if index == 0 || index == stateIndex {
+					return children[index](gtx)
+				}
+				return layout.Inset{Right: inset, Bottom: 21, Left: inset}.Layout(gtx, children[index])
+			})
+		})
+	})
+}
+
+// weekShape is the week as the house draws a series: a figure that counts
+// up, the delta against last week in one sentence, and the days engraved
+// the way Home's readings are. Its head carries the way to play the week.
+func (p *Page) weekShape(e *env.Env) layout.Widget {
+	return func(gtx layout.Context) layout.Dimensions {
+		th := e.Th
+		fraction := p.up.Fraction(gtx, th, true)
+		minutes := int(float32(p.recap.TotalMs/60_000) * fraction)
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			// the head, and with it the reel's plaque, keeps clear of the
+			// header card above: a rule against a card edge reads crowded
+			layout.Rigid(layout.Spacer{Height: th.Sp.S4}.Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return widgets.RuledHead(gtx, e, "The week's shape", dayRange(p.recap.FirstDate), p.playWeek(e))
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.UniformInset(th.Sp.S3).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									label := strconv.Itoa(minutes)
+									return kit.Label{Style: th.T.Section, Color: th.R.Fg, MaxLines: 1}.Layout(gtx, th.Theme, label)
+								}),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return layout.Inset{Left: th.Sp.S2}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										return kit.Label{Style: th.T.Caption, Color: th.R.Fg2, MaxLines: 1}.Layout(gtx, th.Theme, "minutes heard")
+									})
+								}),
+							)
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Top: th.Sp.S1}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return kit.Label{Style: th.T.Detail, Color: th.R.Fg3, MaxLines: 1}.Layout(gtx, th.Theme, p.delta())
+							})
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Top: th.Sp.S3}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return kit.EngravedChart{
+									Values: dayValues(p.recap.Days),
+									Min:    0,
+									Max:    math.NaN(),
+									Height: tokens.SizeSearchHeight,
+									Ticks:  dayTicks(p.recap.FirstDate),
+								}.Layout(gtx, th.Theme)
+							})
+						}),
+					)
+				})
+			}),
+		)
+	}
+}
+
+// delta compares the week with the one before, or says there was none.
+func (p *Page) delta() string {
+	switch {
+	case p.recap.Plays == 1:
+		return "One play so far."
+	case p.recap.PreviousMs < 0:
+		return "The ledger began with this week."
+	case p.recap.PreviousMs == 0:
+		return "A new week: nothing counted before it."
+	default:
+		percent := int(float64(p.recap.TotalMs-p.recap.PreviousMs) / float64(p.recap.PreviousMs) * 100)
+		switch {
+		case percent == 0:
+			return "As much as last week."
+		case percent > 0:
+			return "+" + strconv.Itoa(percent) + "% than last week"
+		default:
+			return strconv.Itoa(percent) + "% than last week"
+		}
+	}
+}
+
+func dayValues(days []int64) []float64 {
+	out := make([]float64, len(days))
+	for index, ms := range days {
+		out[index] = float64(ms) / 60_000
+	}
+	return out
+}
+
+func dayTicks(first string) []string {
+	out := make([]string, 7)
+	for day := range out {
+		out[day] = weekdayOf(first, day)
+	}
+	return out
+}
+
+// playWeek is the plaque in the head: gold while the week waits, pause
+// while it plays, the house's own play bar for a collection.
+func (p *Page) playWeek(e *env.Env) layout.Widget {
+	if len(p.recap.Songs) == 0 {
+		return nil
+	}
+	p.play.Kind, p.play.Icon, p.play.Label = kit.PlaqueGold, look.Icon.Play, "Play my week"
+	p.play.Small = true
+	return func(gtx layout.Context) layout.Dimensions {
+		size := p.play.Layout(gtx, e.Th.Theme)
+		if p.play.Clicked(gtx) {
+			p.reel.begin(p, e, gtx.Now)
+		}
+		return size
+	}
+}
+
+func (p *Page) weekTracks() []model.Track {
+	var out []model.Track
+	for _, song := range p.recap.Songs {
+		out = append(out, song.Track)
+	}
+	return out
+}
+
+// songs lists what the week kept playing; a row plays its song.
+func (p *Page) songs(e *env.Env) layout.Widget {
+	return func(gtx layout.Context) layout.Dimensions {
+		if len(p.recap.Songs) == 0 {
+			return layout.Dimensions{}
+		}
+		children := []layout.FlexChild{
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return widgets.RuledHead(gtx, e, "Songs that stayed", strconv.Itoa(len(p.recap.Songs)), nil)
+			}),
+		}
+		for index, song := range p.recap.Songs {
+			row := p.rowFor(song.Track.VideoID)
+			ordinal := index + 1
+			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return p.drawSong(gtx, e, row, ordinal, song)
+			}))
+		}
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+	}
+}
+
+func (p *Page) rowFor(id string) *recapRow {
+	if p.rows[id] == nil {
+		p.rows[id] = &recapRow{}
+	}
+	return p.rows[id]
+}
+
+func (p *Page) drawSong(gtx layout.Context, e *env.Env, row *recapRow, ordinal int, song model.RecapTrack) layout.Dimensions {
+	th := e.Th
+	height := gtx.Dp(56)
+	size := image.Pt(gtx.Constraints.Max.X, height)
+	row.wash.Update(gtx, th, row.click.Hovered(), row.click.Pressed())
+	dims := row.click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		bounds := image.Rectangle{Max: size}
+		row.wash.Paint(gtx, th, bounds, gtx.Dp(th.Cut.Small))
+		lean := op.Offset(image.Pt(int(row.wash.Lean(gtx)), 0)).Push(gtx.Ops)
+		defer lean.Pop()
+		ordinalCell := gtx
+		ordinalCell.Constraints = layout.Exact(image.Pt(gtx.Dp(24), gtx.Dp(16)))
+		stack := op.Offset(image.Pt(gtx.Dp(13), (height-gtx.Dp(16))/2)).Push(gtx.Ops)
+		kit.Label{Style: th.T.MonoSm, Color: th.R.Fg3, MaxLines: 1}.Layout(ordinalCell, th.Theme, strconv.Itoa(ordinal))
+		stack.Pop()
+		artStack := op.Offset(image.Pt(gtx.Dp(47), (height-gtx.Dp(40))/2)).Push(gtx.Ops)
+		look.Art(gtx, th, e.Art, thumbnailURL(song.Track), image.Pt(gtx.Dp(40), gtx.Dp(40)), look.Shape{Cut: 6})
+		artStack.Pop()
+		textX := gtx.Dp(99)
+		timeWidth := gtx.Dp(110)
+		textCell := gtx
+		textCell.Constraints = layout.Constraints{Max: image.Pt(max(0, size.X-textX-timeWidth-gtx.Dp(13)), height)}
+		textStack := op.Offset(image.Pt(textX, 0)).Push(gtx.Ops)
+		layout.Center.Layout(textCell, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return kit.Label{Style: th.T.Row, Color: th.R.Fg, MaxLines: 1}.Layout(gtx, th.Theme, song.Track.Title)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return kit.Label{Style: th.T.Detail, Color: th.R.Fg2, MaxLines: 1}.Layout(gtx, th.Theme, song.Track.Artists)
+				}),
+			)
+		})
+		textStack.Pop()
+		timeCell := gtx
+		timeCell.Constraints = layout.Exact(image.Pt(timeWidth, height))
+		timeStack := op.Offset(image.Pt(size.X-timeWidth-gtx.Dp(13), 0)).Push(gtx.Ops)
+		layout.Center.Layout(timeCell, func(gtx layout.Context) layout.Dimensions {
+			return kit.Label{Style: th.T.Mono, Color: th.R.Fg2, MaxLines: 1}.Layout(gtx, th.Theme, listenTime(song.Ms))
+		})
+		timeStack.Pop()
+		if gtx.Focused(&row.click.Clickable) {
+			kit.FocusRing(gtx, th.Theme, bounds, gtx.Dp(th.Cut.Small))
+		}
+		return layout.Dimensions{Size: size}
+	})
+	if row.click.Clicked(gtx) {
+		act.Play(e, song.Track)
+	}
+	return dims
+}
+
+// artists lists the week's voices; a row opens the artist.
+func (p *Page) artists(e *env.Env) layout.Widget {
+	return func(gtx layout.Context) layout.Dimensions {
+		if len(p.recap.Artists) == 0 {
+			return layout.Dimensions{}
+		}
+		children := []layout.FlexChild{
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return widgets.RuledHead(gtx, e, "Your hands were on", strconv.Itoa(len(p.recap.Artists)), nil)
+			}),
+		}
+		for _, artist := range p.recap.Artists {
+			line := artist
+			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return p.drawArtist(gtx, e, line)
+			}))
+		}
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+	}
+}
+
+func (p *Page) drawArtist(gtx layout.Context, e *env.Env, line model.RecapArtist) layout.Dimensions {
+	th := e.Th
+	row := p.rowFor("artist:" + line.Name)
+	height := gtx.Dp(44)
+	size := image.Pt(gtx.Constraints.Max.X, height)
+	row.wash.Update(gtx, th, row.click.Hovered(), row.click.Pressed())
+	dims := row.click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		bounds := image.Rectangle{Max: size}
+		row.wash.Paint(gtx, th, bounds, gtx.Dp(th.Cut.Small))
+		lean := op.Offset(image.Pt(int(row.wash.Lean(gtx)), 0)).Push(gtx.Ops)
+		defer lean.Pop()
+		nameCell := gtx
+		nameCell.Constraints = layout.Constraints{Max: image.Pt(size.X/2, height)}
+		nameStack := op.Offset(image.Pt(gtx.Dp(13), 0)).Push(gtx.Ops)
+		layout.Center.Layout(nameCell, func(gtx layout.Context) layout.Dimensions {
+			return kit.Label{Style: th.T.Row, Color: th.R.Fg, MaxLines: 1}.Layout(gtx, th.Theme, line.Name)
+		})
+		nameStack.Pop()
+		trailing := listenTime(line.Ms) + " · " + strconv.Itoa(line.Songs) + " songs"
+		timeCell := gtx
+		timeCell.Constraints = layout.Constraints{Max: image.Pt(size.X/2, height)}
+		timeStack := op.Offset(image.Pt(size.X/2, 0)).Push(gtx.Ops)
+		layout.E.Layout(timeCell, func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Right: th.Sp.S3}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return kit.Label{Style: th.T.Mono, Color: th.R.Fg2, MaxLines: 1}.Layout(gtx, th.Theme, trailing)
+			})
+		})
+		timeStack.Pop()
+		if gtx.Focused(&row.click.Clickable) {
+			kit.FocusRing(gtx, th.Theme, bounds, gtx.Dp(th.Cut.Small))
+		}
+		return layout.Dimensions{Size: size}
+	})
+	if row.click.Clicked(gtx) && line.ArtistID != "" {
+		act.OpenArtist(e, line.ArtistID, line.Name)
+	}
+	return dims
+}
+
+// firstHeard names the songs the week introduced; a row plays its song.
+func (p *Page) firstHeard(e *env.Env) layout.Widget {
+	return func(gtx layout.Context) layout.Dimensions {
+		var fresh []model.RecapTrack
+		for _, song := range p.recap.Songs {
+			if song.New {
+				fresh = append(fresh, song)
+			}
+		}
+		if len(fresh) == 0 {
+			return layout.Dimensions{}
+		}
+		children := []layout.FlexChild{
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return widgets.RuledHead(gtx, e, "First heard this week", strconv.Itoa(p.recap.NewSongs), nil)
+			}),
+		}
+		for _, song := range fresh {
+			line := song
+			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return p.drawHeard(gtx, e, line)
+			}))
+		}
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+	}
+}
+
+func (p *Page) drawHeard(gtx layout.Context, e *env.Env, song model.RecapTrack) layout.Dimensions {
+	th := e.Th
+	row := p.rowFor("heard:" + song.Track.VideoID)
+	height := gtx.Dp(44)
+	size := image.Pt(gtx.Constraints.Max.X, height)
+	row.wash.Update(gtx, th, row.click.Hovered(), row.click.Pressed())
+	dims := row.click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		bounds := image.Rectangle{Max: size}
+		row.wash.Paint(gtx, th, bounds, gtx.Dp(th.Cut.Small))
+		lean := op.Offset(image.Pt(int(row.wash.Lean(gtx)), 0)).Push(gtx.Ops)
+		defer lean.Pop()
+		artStack := op.Offset(image.Pt(gtx.Dp(13), (height-gtx.Dp(32))/2)).Push(gtx.Ops)
+		look.Art(gtx, th, e.Art, thumbnailURL(song.Track), image.Pt(gtx.Dp(32), gtx.Dp(32)), look.Shape{Cut: 5})
+		artStack.Pop()
+		textCell := gtx
+		textCell.Constraints = layout.Constraints{Max: image.Pt(max(0, size.X-gtx.Dp(58)-gtx.Dp(13)), height)}
+		textStack := op.Offset(image.Pt(gtx.Dp(58), 0)).Push(gtx.Ops)
+		layout.Center.Layout(textCell, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return kit.Label{Style: th.T.Label, Color: th.R.Fg, MaxLines: 1}.Layout(gtx, th.Theme, song.Track.Title)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return kit.Label{Style: th.T.Detail, Color: th.R.Fg2, MaxLines: 1}.Layout(gtx, th.Theme, song.Track.Artists)
+				}),
+			)
+		})
+		textStack.Pop()
+		if gtx.Focused(&row.click.Clickable) {
+			kit.FocusRing(gtx, th.Theme, bounds, gtx.Dp(th.Cut.Small))
+		}
+		return layout.Dimensions{Size: size}
+	})
+	if row.click.Clicked(gtx) {
+		act.Play(e, song.Track)
+	}
+	return dims
+}
+
+// hours draws when the week listened, engraved like the days.
+func (p *Page) hours(e *env.Env) layout.Widget {
+	return func(gtx layout.Context) layout.Dimensions {
+		if p.recap.Hours == nil {
+			return layout.Dimensions{}
+		}
+		th := e.Th
+		values := make([]float64, len(p.recap.Hours))
+		for hour, ms := range p.recap.Hours {
+			values[hour] = float64(ms) / 60_000
+		}
+		ticks := make([]string, len(p.recap.Hours))
+		for hour := range ticks {
+			if hour%6 == 0 {
+				ticks[hour] = pad2(hour)
+			}
+		}
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return widgets.RuledHead(gtx, e, "When you listened", hourLabel(p.recap.PeakHour), nil)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.UniformInset(th.Sp.S3).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return kit.EngravedChart{Values: values, Min: 0, Max: math.NaN(), Height: tokens.SizeSearchHeight, Ticks: ticks}.Layout(gtx, th.Theme)
+				})
+			}),
+		)
+	}
+}
+
+// footnote says where the numbers come from, because it matters.
+func (p *Page) footnote(e *env.Env) layout.Widget {
+	return func(gtx layout.Context) layout.Dimensions {
+		return layout.Inset{Top: 13}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return kit.Label{Style: e.Th.T.Detail, Color: e.Th.R.Fg3, MaxLines: 2}.Layout(gtx, e.Th.Theme,
+				"Everything here was counted on this machine, from what the player actually heard. Nothing was uploaded.")
+		})
+	}
+}
+
+func thumbnailURL(track model.Track) string {
+	if track.Thumbnail != nil {
+		return *track.Thumbnail
+	}
+	return ""
+}
+
+func dayRange(first string) string {
+	start, err := time.Parse(time.DateOnly, first)
+	if err != nil {
+		return ""
+	}
+	return start.Format("Jan 2") + " - " + start.AddDate(0, 0, 6).Format("Jan 2")
+}
+
+func weekdayOf(first string, offset int) string {
+	start, err := time.Parse(time.DateOnly, first)
+	if err != nil {
+		return ""
+	}
+	return start.AddDate(0, 0, offset).Format("Mon")[:1]
+}
+
+func hourLabel(hour int) string {
+	if hour < 0 {
+		return ""
+	}
+	return "mostly " + pad2(hour) + ":00"
+}
+
+// listenTime says a duration the way a person would: hours when there are
+// hours, minutes when there are minutes, seconds for a shy first week.
+func listenTime(ms int64) string {
+	minutes := ms / 60_000
+	if minutes >= 60 {
+		return strconv.FormatInt(minutes/60, 10) + " h " + pad2(int(minutes%60)) + " min"
+	}
+	if minutes >= 1 {
+		return strconv.FormatInt(minutes, 10) + " min"
+	}
+	return strconv.FormatInt(ms/1000, 10) + " s"
+}
+
+func pad2(v int) string {
+	if v < 10 {
+		return "0" + strconv.Itoa(v)
+	}
+	return strconv.Itoa(v)
+}

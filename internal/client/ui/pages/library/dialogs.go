@@ -58,10 +58,11 @@ func (d *newPlaylistDialog) Layout(gtx layout.Context, e *env.Env, p *Page) layo
 	d.create.Kind, d.create.Icon, d.create.Label, d.create.Busy = kit.PlaqueGold, look.Icon.Add, "Create", d.busy
 	d.dialog.Width = 520
 	return d.dialog.Layout(gtx, e.Th.Theme, "New playlist",
-		func(gtx layout.Context) layout.Dimensions { return d.name.Layout(gtx, e.Th.Theme) },
-		func(gtx layout.Context) layout.Dimensions { return d.cancel.Layout(gtx, e.Th.Theme) },
-		func(gtx layout.Context) layout.Dimensions { return d.create.Layout(gtx, e.Th.Theme) },
-	)
+		func(gtx layout.Context) layout.Dimensions {
+			look.EditKeys(gtx, &d.name.Editor)
+			return d.name.Layout(gtx, e.Th.Theme)
+		},
+		look.DialogActions(func(gtx layout.Context) layout.Dimensions { return d.cancel.Layout(gtx, e.Th.Theme) }, func(gtx layout.Context) layout.Dimensions { return d.create.Layout(gtx, e.Th.Theme) }))
 }
 
 type importPlaylistDialog struct {
@@ -122,12 +123,13 @@ func (d *importPlaylistDialog) Layout(gtx layout.Context, e *env.Env, p *Page) l
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(kit.Text(e.Th.Theme, e.Th.T.Body, e.Th.R.Fg2, "Choose a Ryotunes playlist file; its tracks land in a new library playlist.")),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(21)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return d.path.Layout(gtx, e.Th.Theme) }),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					look.EditKeys(gtx, &d.path.Editor)
+					return d.path.Layout(gtx, e.Th.Theme)
+				}),
 			)
 		},
-		func(gtx layout.Context) layout.Dimensions { return d.cancel.Layout(gtx, e.Th.Theme) },
-		func(gtx layout.Context) layout.Dimensions { return d.importButton.Layout(gtx, e.Th.Theme) },
-	)
+		look.DialogActions(func(gtx layout.Context) layout.Dimensions { return d.cancel.Layout(gtx, e.Th.Theme) }, func(gtx layout.Context) layout.Dimensions { return d.importButton.Layout(gtx, e.Th.Theme) }))
 }
 
 func (d *importPlaylistDialog) createImported(e *env.Env, p *Page, title string, items []model.Track) {
@@ -214,8 +216,9 @@ func (d *folderDialog) Layout(gtx layout.Context, e *env.Env, p *Page) layout.Di
 	d.add.Kind, d.add.Icon, d.add.Label, d.add.Busy = kit.PlaqueGold, look.Icon.Add, "Add folder", d.busy
 	d.dialog.Width = 520
 	return d.dialog.Layout(gtx, e.Th.Theme, "Add local music",
-		func(gtx layout.Context) layout.Dimensions { return d.path.Layout(gtx, e.Th.Theme) },
-		func(gtx layout.Context) layout.Dimensions { return d.cancel.Layout(gtx, e.Th.Theme) },
-		func(gtx layout.Context) layout.Dimensions { return d.add.Layout(gtx, e.Th.Theme) },
-	)
+		func(gtx layout.Context) layout.Dimensions {
+			look.EditKeys(gtx, &d.path.Editor)
+			return d.path.Layout(gtx, e.Th.Theme)
+		},
+		look.DialogActions(func(gtx layout.Context) layout.Dimensions { return d.cancel.Layout(gtx, e.Th.Theme) }, func(gtx layout.Context) layout.Dimensions { return d.add.Layout(gtx, e.Th.Theme) }))
 }
