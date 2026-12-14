@@ -175,6 +175,7 @@ func (runtime *clientRuntime) runWindows(options Options) error {
 		if next == nil {
 			shell.setMiniPreference(false)
 			shell.flushPreferences()
+			runtime.quitDaemonOnClose()
 			return nil
 		}
 		window, mini, plan = next, nextMini, nextPlan
